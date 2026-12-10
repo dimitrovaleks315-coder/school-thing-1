@@ -5,7 +5,7 @@
   2. Дизайн (потребителски CSS)
   3. Страници: Табло, Ученици, Уроци, Асистент, Инструменти
 """
-
+import shutil
 import html
 import json
 import os
@@ -32,7 +32,9 @@ DATA_DIR = Path(__file__).parent / "data"
 DATA_DIR.mkdir(exist_ok=True)  # папката се създава автоматично
 STUDENTS_FILE = DATA_DIR / "students.json"
 LESSONS_FILE = DATA_DIR / "lessons.json"
-
+HOMEWORK_FILE = DATA_DIR / "homework.json"
+UPLOAD_DIR = DATA_DIR / "uploads"  # тук се пазят качените работи
+UPLOAD_DIR.mkdir(exist_ok=True)
 SUBJECTS = ["Математика", "Български език", "Информатика", "История", "География",
             "Физика", "Биология", "Английски език", "Изобразително изкуство", "Друг"]
 
@@ -65,6 +67,8 @@ if "students" not in st.session_state:
     st.session_state.students = load_json(STUDENTS_FILE, [])
 if "lessons" not in st.session_state:
     st.session_state.lessons = load_json(LESSONS_FILE, [])
+if "homework" not in st.session_state:
+    st.session_state.homework = load_json(HOMEWORK_FILE, [])
 if "chat" not in st.session_state:
     st.session_state.chat = [
         {"role": "assistant",
@@ -76,6 +80,7 @@ if "chat" not in st.session_state:
 def persist():
     save_json(STUDENTS_FILE, st.session_state.students)
     save_json(LESSONS_FILE, st.session_state.lessons)
+    save_json(HOMEWORK_FILE, st.session_state.homework)
 
 
 def load_demo():
@@ -97,8 +102,22 @@ def load_demo():
          "duration": 45, "notes": "", "done": False}
         for t, s, c, d, tm in demo
     ]
+        # примерни домашни с оценки, за да заработи „Радарът на класа“
+    homework = []
+    for title, klass, days_ago in [("Задачи от стр. 45", "8А", 21), ("Есе: Моят роден край", "8А", 14),
+                                   ("Работен лист 3", "8А", 7), ("Задачи по Python", "9А", 10),
+                                   ("Проект: Алгоритми", "9А", 3)]:
+        subs = []
+        for s in [x for x in st.session_state.students if x["class"] == klass]:
+            if random.random() < 0.85:
+                subs.append({"student_id": s["id"], "filename": "", "path": "",
+                             "submitted_at": today.isoformat(),
+                             "grade": random.choice([3, 3.5, 4, 4.5, 5, 5.5, 6]), "comment": ""})
+        homework.append({"id": new_id(), "title": title, "class": klass,
+                         "due": (today - timedelta(days=days_ago)).isoformat(),
+                         "description": "", "submissions": subs})
+    st.session_state.homework = homework
     persist()
-
 
 # ---------------------------------------------------------------------------
 # 2. ДИЗАЙН
@@ -235,6 +254,15 @@ div[data-baseweb="select"] > div{ border-radius:12px !important; }
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
+st.markdown("""
+<style>
+.grade{ font-family:'Unbounded'; font-weight:800; font-size:1.5rem; float:right; color:var(--mint); }
+.grade.low{ color:var(--rose); }
+.grade.mid{ color:var(--amber); }
+.tip{ color:var(--muted); font-size:.86rem; margin-top:.55rem; }
+.tip b{ color:var(--mint); }
+</style>
+""", unsafe_allow_html=True)
 
 AVATAR_COLORS = ["#5eead4", "#fbbf24", "#a78bfa", "#fb7185", "#38bdf8", "#86efac"]
 
