@@ -538,7 +538,220 @@ def page_assistant():
         st.session_state.chat.append({"role": "assistant", "content": assistant_reply(prompt)})
         st.rerun()
 
+# ---------- Домашни, оценки и Радар на класа ----------
+def fmt_grade(g) -> str:
+    return f"{g:.2f}".replace(".", ",")
 
+
+def students_of(klass):
+    return [s for s in st.session_state.students if s["class"] == klass]
+
+
+def get_submission(hw, student_id):
+    return next((x for x in hw["submissions"] if x["student_id"] == student_id), None)
+
+
+def ensure_submission(hw, student_id):
+    sub = get_submission(hw, student_id)
+    if sub is None:
+        sub = {"student_id": student_id, "filename": "", "path": "",
+               "submitted_at": date.today().isoformat(), "grade": None, "comment": ""}
+        hw["submissions"].append(sub)
+    return sub
+
+
+def save_upload(hw_id, student_id, uploaded):
+    """Записва качения файл в data/uploads/<id на домашното>/ и връща пътя му."""
+    folder = UPLOAD_DIR / hw_id
+    folder.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r"[^\w.\-]", "_", Path(uploaded.name).name)
+    path = folder / f"{student_id}_{safe}"
+    path.write_bytes(uploaded.getbuffer())
+    return path
+
+
+def sub_status(sub) -> str:
+    if sub is None:
+        return "⏳ не е предадено"
+    if sub.get("grade") is not None:
+        return f"✅ оценка {fmt_grade(sub['grade'])}"
+    return "📥 предадено, чака оценка"
+
+
+def student_stats(student) -> dict:
+    """Среден успех, непредадени работи и тенденция (последни оценки срещу първите)."""
+    today = date.today().isoformat()
+    grades, missing = [], 0
+    for hw in st.session_state.homework:
+        if hw["class"] != student["class"]:
+            continue
+        sub = get_submission(hw, student["id"])
+        if sub is None:
+            if hw["due"] < today:
+                missing += 1
+        elif sub.get("grade") is not None:
+            grades.append((hw["due"], sub["grade"]))
+    values = [g for _, g in sorted(grades)]
+    avg = sum(values) / len(values) if values else None
+    trend = None
+    if len(values) >= 2:
+        half = len(values) // 2
+        trend = sum(values[half:]) / len(values[half:]) - sum(values[:half]) / half
+    return {"avg": avg, "missing": missing, "trend": trend}
+
+
+def student_flags(info) -> list:
+    flags = []
+    if info["avg"] is not None and info["avg"] < 3.5:
+        flags.append(("rose", "⚠ Нужда от подкрепа"))
+    if info["trend"] is not None and info["trend"] <= -0.75:
+        flags.append(("rose", "📉 Спад"))
+    if info["missing"] >= 1:
+        flags.append(("amber", f"📭 Непредадени: {info['missing']}"))
+    if info["trend"] is not None and info["trend"] >= 0.75:
+        flags.append(("mint", "📈 Напредък"))
+    if info["avg"] is not None and info["avg"] >= 5.5:
+        flags.append(("violet", "⭐ Отличник"))
+    return flags
+
+
+def student_tip(info) -> str:
+    if info["avg"] is None and info["missing"] == 0:
+        return "Още няма оценки – задай първото домашно."
+    if info["avg"] is not None and info["avg"] < 3.5:
+        return "Предложи кратка индивидуална консултация и по-малки задачи за затвърдяване."
+    if info["trend"] is not None and info["trend"] <= -0.75:
+        return "Оценките падат – поговори насаме какво се е променило."
+    if info["missing"] >= 2:
+        return "Много непредадени работи – свържи се с ученика или родителите."
+    if info["missing"] == 1:
+        return "Напомни за непредадената работа и попитай дали има пречка."
+    if info["avg"] is not None and info["avg"] >= 5.5:
+        return "Похвали публично и предложи допълнителна предизвикателна задача."
+    if info["trend"] is not None and info["trend"] >= 0.75:
+        return "Видим напредък – отбележи го, мотивацията расте."
+    return "Всичко е наред – продължавай в същия дух."
+
+
+def page_homework():
+    page_title("Домашни и оценки", "Задавай домашни, качвай работи и оценявай")
+    classes = sorted({s["class"] for s in st.session_state.students})
+    if not classes:
+        st.markdown('<div class="empty">Първо добави ученици от страница „Ученици“.</div>', unsafe_allow_html=True)
+        return
+    tab1, tab2 = st.tabs(["📌 Ново домашно", "✍️ Работи и оценки"])
+
+    with tab1:
+        with st.form("add_hw", clear_on_submit=True):
+            title = st.text_input("Заглавие")
+            c1, c2 = st.columns(2)
+            klass = c1.selectbox("Клас", classes)
+            due = c2.date_input("Срок за предаване", date.today() + timedelta(days=7))
+            desc = st.text_area("Описание", height=80)
+            if st.form_submit_button("➕ Задай домашно", use_container_width=True):
+                if title.strip():
+                    st.session_state.homework.append(
+                        {"id": new_id(), "title": title.strip(), "class": klass, "due": due.isoformat(),
+                         "description": desc.strip(), "submissions": []})
+                    persist()
+                    st.toast("Домашното е зададено ✔")
+                    st.rerun()
+                else:
+                    st.error("Напиши заглавие.")
+
+    with tab2:
+        items = sorted(st.session_state.homework, key=lambda h: h["due"], reverse=True)
+        if not items:
+            st.markdown('<div class="empty">Още няма домашни. Задай първото от другия раздел.</div>',
+                        unsafe_allow_html=True)
+            return
+        labels = {h["id"]: f"{h['title']} · клас {h['class']} · срок {h['due']}" for h in items}
+        hw_id = st.selectbox("Избери домашно", list(labels), format_func=labels.get)
+        hw = next(h for h in items if h["id"] == hw_id)
+        pupils = students_of(hw["class"])
+        done = sum(1 for s in pupils if get_submission(hw, s["id"]))
+        st.caption(f"Предадени: {done} от {len(pupils)}"
+                   + (f" · {hw['description']}" if hw["description"] else ""))
+        for s in pupils:
+            sub = get_submission(hw, s["id"])
+            key = f"{hw['id']}_{s['id']}"
+            with st.expander(f"{s['name']} — {sub_status(sub)}"):
+                up = st.file_uploader("Качи работата (по желание)", key=f"up_{key}")
+                if up is not None and st.button("📎 Запази файла", key=f"savef_{key}"):
+                    path = save_upload(hw["id"], s["id"], up)
+                    sub = ensure_submission(hw, s["id"])
+                    sub["filename"] = up.name
+                    sub["path"] = str(path.relative_to(DATA_DIR))
+                    persist()
+                    st.toast("Файлът е запазен ✔")
+                    st.rerun()
+                if sub and sub.get("path") and (DATA_DIR / sub["path"]).exists():
+                    st.download_button(f"⬇ {sub['filename']}", (DATA_DIR / sub["path"]).read_bytes(),
+                                       file_name=sub["filename"], key=f"dl_{key}")
+                g1, g2 = st.columns([1, 3])
+                current = float(sub["grade"]) if sub and sub.get("grade") is not None else 4.0
+                grade = g1.number_input("Оценка", 2.0, 6.0, current, step=0.5, key=f"gr_{key}")
+                comment = g2.text_input("Коментар", value=(sub or {}).get("comment", ""), key=f"cm_{key}")
+                if st.button("💾 Запази оценката", key=f"saveg_{key}"):
+                    sub = ensure_submission(hw, s["id"])
+                    sub["grade"] = float(grade)
+                    sub["comment"] = comment.strip()
+                    persist()
+                    st.toast("Оценката е записана ✔")
+                    st.rerun()
+        st.write("")
+        if st.button("🗑 Изтрий това домашно", key=f"delhw_{hw['id']}"):
+            shutil.rmtree(UPLOAD_DIR / hw["id"], ignore_errors=True)
+            st.session_state.homework = [h for h in st.session_state.homework if h["id"] != hw["id"]]
+            persist()
+            st.rerun()
+
+
+def page_radar():
+    page_title("Радар на класа", "Кой има нужда от внимание и кой заслужава похвала")
+    students = st.session_state.students
+    if not students or not st.session_state.homework:
+        st.markdown('<div class="empty">Радарът се включва, когато има ученици и домашни с оценки.<br>'
+                    'Зареди примерни данни от менюто или задай домашно.</div>', unsafe_allow_html=True)
+        return
+    classes = sorted({s["class"] for s in students})
+    chosen = st.selectbox("Клас", ["Всички"] + classes)
+    rows = [(s, student_stats(s)) for s in students if chosen in ("Всички", s["class"])]
+
+    avgs = [i["avg"] for _, i in rows if i["avg"] is not None]
+    tiles = [
+        ("Среден успех", fmt_grade(sum(avgs) / len(avgs)) if avgs else "–", "#5eead4"),
+        ("Нуждаят се от подкрепа", sum(any(c == "rose" for c, _ in student_flags(i)) for _, i in rows), "#fb7185"),
+        ("Отличници", sum(1 for _, i in rows if i["avg"] is not None and i["avg"] >= 5.5), "#a78bfa"),
+        ("Непредадени работи", sum(i["missing"] for _, i in rows), "#fbbf24"),
+    ]
+    for col, (label, value, color) in zip(st.columns(4), tiles):
+        col.markdown(f'<div class="stat" style="--c:{color}"><div class="n">{value}</div>'
+                     f'<div class="l">{label}</div></div>', unsafe_allow_html=True)
+
+    if avgs:
+        st.write("")
+        st.subheader("Среден успех по ученик")
+        st.bar_chart({s["name"]: i["avg"] for s, i in rows if i["avg"] is not None}, color="#a78bfa")
+
+    st.subheader("Кой има нужда от внимание")
+
+    def priority(row):
+        flags = [c for c, _ in student_flags(row[1])]
+        return (0 if "rose" in flags else 1 if "amber" in flags else 2, row[1]["avg"] or 0)
+
+    for s, info in sorted(rows, key=priority):
+        chips = "".join(f'<span class="chip {c}">{esc(t)}</span>' for c, t in student_flags(info))
+        if info["avg"] is None:
+            avg_html = '<span class="grade">–</span>'
+        else:
+            cls = "low" if info["avg"] < 3.5 else "mid" if info["avg"] < 4.5 else ""
+            avg_html = f'<span class="grade {cls}">{fmt_grade(info["avg"])}</span>'
+        st.markdown(
+            f'<div class="card">{avg_html}{avatar(s["name"])}<b>{esc(s["name"])}</b> '
+            f'<span class="chip">клас {esc(s["class"])}</span>{chips}'
+            f'<div class="tip"><b>Съвет:</b> {esc(student_tip(info))}</div></div>',
+            unsafe_allow_html=True)
 # ---------- Нова функционалност: Колело на късмета и отбори ----------
 def page_tools():
     page_title("Колелото на късмета", "Кой отговаря? Кой в кой отбор? Остави съдбата да реши.")
