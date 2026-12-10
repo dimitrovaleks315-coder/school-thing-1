@@ -1,272 +1,606 @@
+"""Дигитален помощник на учителя - Streamlit приложение.
+
+Структура:
+  1. Настройки и работа с файлове (JSON хранилище в папка data/)
+  2. Дизайн (потребителски CSS)
+  3. Страници: Табло, Ученици, Уроци, Асистент, Инструменти
+"""
+
+import html
+import json
+import os
+import random
+import re
+import time
+import uuid
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import streamlit as st
-from datetime import date
 
-# Настройки на страницата
+# ---------------------------------------------------------------------------
+# 1. НАСТРОЙКИ И ФАЙЛОВО ХРАНИЛИЩЕ
+# ---------------------------------------------------------------------------
 st.set_page_config(
     page_title="Дигитален помощник на учителя",
-    page_icon="📚",
-    layout="wide"
+    page_icon="🎓",
+    layout="wide",
+    initial_sidebar_state="expanded",
 )
 
-# Дизайн
-st.markdown("""
-<style>
-    .main {
-        background-color: #f5f7fb;
-    }
-    h1 {
-        color: #234477;
-    }
-    .stButton>button {
-        border-radius: 10px;
-        background-color: #315b96;
-        color: white;
-    }
-</style>
-""", unsafe_allow_html=True)
+DATA_DIR = Path(__file__).parent / "data"
+DATA_DIR.mkdir(exist_ok=True)  # папката се създава автоматично
+STUDENTS_FILE = DATA_DIR / "students.json"
+LESSONS_FILE = DATA_DIR / "lessons.json"
 
-# Заглавие
-st.title("📚 Дигитален помощник на учителя")
-st.write("Добре дошли! Тук можете да управлявате ученици, уроци и учебни дейности.")
+SUBJECTS = ["Математика", "Български език", "Информатика", "История", "География",
+            "Физика", "Биология", "Английски език", "Изобразително изкуство", "Друг"]
 
-# Съхраняване на данните
+
+def load_json(path: Path, default):
+    """Чете JSON файл; ако го няма или е повреден, връща стойност по подразбиране."""
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return default
+    return default
+
+
+def save_json(path: Path, data) -> None:
+    """Записва данните в JSON файл (ensure_ascii=False пази кирилицата четима)."""
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:8]
+
+
+def esc(text) -> str:
+    return html.escape(str(text))
+
+
+# session_state пази данните между прекарванията на скрипта
 if "students" not in st.session_state:
-    st.session_state.students = []
-
+    st.session_state.students = load_json(STUDENTS_FILE, [])
 if "lessons" not in st.session_state:
-    st.session_state.lessons = []
+    st.session_state.lessons = load_json(LESSONS_FILE, [])
+if "chat" not in st.session_state:
+    st.session_state.chat = [
+        {"role": "assistant",
+         "content": "Здравей! Аз съм твоят дигитален асистент. Питай ме за ученици, уроци, "
+                    "план на урок, тест или кажи „помощ“ за всички команди."}
+    ]
 
-# Навигация
-st.sidebar.title("📌 Меню")
-page = st.sidebar.radio(
-    "Изберете функционалност:",
-    ["Начало", "Ученици", "Уроци", "Асистент на учителя"]
-)
 
-# НАЧАЛО
-if page == "Начало":
-    st.header("🏠 Начална страница")
+def persist():
+    save_json(STUDENTS_FILE, st.session_state.students)
+    save_json(LESSONS_FILE, st.session_state.lessons)
 
-    col1, col2 = st.columns(2)
 
-    with col1:
-        st.metric("👨‍🎓 Брой ученици", len(st.session_state.students))
+def load_demo():
+    names = [("Александра Петрова", "8А"), ("Борис Георгиев", "8А"), ("Виктория Иванова", "8Б"),
+             ("Георги Димитров", "8Б"), ("Дарина Стоянова", "9А"), ("Емил Колев", "9А"),
+             ("Жана Тодорова", "9А"), ("Здравко Попов", "8А")]
+    st.session_state.students = [
+        {"id": new_id(), "name": n, "class": c, "email": "", "note": ""} for n, c in names
+    ]
+    today = date.today()
+    demo = [("Квадратни уравнения", "Математика", "8А", 0, "09:00"),
+            ("Цикли във Python", "Информатика", "9А", 0, "11:00"),
+            ("Българското възраждане", "История", "8Б", 1, "10:00"),
+            ("Фотосинтеза", "Биология", "8А", 2, "12:00"),
+            ("Present Perfect", "Английски език", "9А", 4, "08:00")]
+    st.session_state.lessons = [
+        {"id": new_id(), "title": t, "subject": s, "class": c,
+         "date": (today + timedelta(days=d)).isoformat(), "time": tm,
+         "duration": 45, "notes": "", "done": False}
+        for t, s, c, d, tm in demo
+    ]
+    persist()
 
-    with col2:
-        st.metric("📖 Брой уроци", len(st.session_state.lessons))
 
-    st.divider()
+# ---------------------------------------------------------------------------
+# 2. ДИЗАЙН
+# ---------------------------------------------------------------------------
+CSS = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Unbounded:wght@400;600;800&family=Manrope:wght@400;500;700&display=swap');
 
-    st.subheader("Добре дошли в приложението!")
-    st.write("""
-    Това приложение е създадено, за да улесни работата на учителя.
+:root{
+  --ink:#0a0f1e; --panel:rgba(255,255,255,.045); --line:rgba(255,255,255,.10);
+  --mint:#5eead4; --amber:#fbbf24; --rose:#fb7185; --violet:#a78bfa; --text:#e8eefb; --muted:#8d9bb8;
+}
+html, body, [class*="css"], .stApp { font-family:'Manrope', sans-serif; color:var(--text); }
+.stApp{
+  background:
+    radial-gradient(900px 500px at 8% -8%, rgba(94,234,212,.16), transparent 60%),
+    radial-gradient(800px 500px at 100% 0%, rgba(167,139,250,.20), transparent 60%),
+    radial-gradient(700px 500px at 50% 110%, rgba(251,191,36,.10), transparent 60%),
+    var(--ink);
+}
+/* фина решетка като тетрадка */
+.stApp::before{
+  content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
+  background-image:linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px),
+                   linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px);
+  background-size:36px 36px;
+  mask-image:radial-gradient(ellipse at center, black 30%, transparent 80%);
+}
+header[data-testid="stHeader"]{ background:transparent; }
+.block-container{ padding-top:2rem; max-width:1200px; position:relative; z-index:1; }
+h1,h2,h3{ font-family:'Unbounded', sans-serif !important; letter-spacing:-.02em; }
 
-    Чрез него можете:
-    - Да добавяте и управлявате ученици.
-    - Да създавате и преглеждате уроци.
-    - Да използвате асистент за генериране на учебни идеи.
-    """)
+/* sidebar */
+[data-testid="stSidebar"]{
+  background:linear-gradient(180deg, rgba(15,23,42,.95), rgba(10,15,30,.98));
+  border-right:1px solid var(--line);
+}
+.brand{ display:flex; align-items:center; gap:.7rem; margin:.2rem 0 1.2rem; }
+.brand .logo{
+  width:44px; height:44px; border-radius:14px; display:grid; place-items:center; font-size:1.4rem;
+  background:linear-gradient(135deg,var(--mint),var(--violet)); box-shadow:0 8px 24px rgba(94,234,212,.3);
+}
+.brand b{ font-family:'Unbounded'; font-size:.95rem; line-height:1.1; display:block; }
+.brand span{ color:var(--muted); font-size:.75rem; }
+[data-testid="stSidebar"] [role="radiogroup"] label{
+  background:var(--panel); border:1px solid var(--line); border-radius:14px;
+  padding:.65rem .9rem; margin-bottom:.4rem; transition:all .2s; width:100%;
+}
+[data-testid="stSidebar"] [role="radiogroup"] label:hover{ border-color:var(--mint); transform:translateX(4px); }
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked){
+  background:linear-gradient(135deg, rgba(94,234,212,.22), rgba(167,139,250,.22));
+  border-color:var(--mint);
+}
+[data-testid="stSidebar"] [role="radiogroup"] label > div:first-child{ display:none; }
 
-# УЧЕНИЦИ
-elif page == "Ученици":
-    st.header("👨‍🎓 Управление на ученици")
+/* hero */
+.hero{
+  position:relative; overflow:hidden; border-radius:28px; padding:2.4rem 2.4rem 2.2rem;
+  border:1px solid var(--line); margin-bottom:1.4rem;
+  background:linear-gradient(120deg, rgba(94,234,212,.14), rgba(167,139,250,.16) 55%, rgba(251,191,36,.10));
+}
+.hero::after{
+  content:"∑ π √ ∞ A+"; position:absolute; right:-10px; top:-20px; font-family:'Unbounded';
+  font-size:5rem; font-weight:800; color:rgba(255,255,255,.05); white-space:nowrap; transform:rotate(-6deg);
+}
+.hero h1{ font-size:2.1rem; margin:0 0 .4rem; font-weight:800; }
+.hero h1 em{ font-style:normal; background:linear-gradient(90deg,var(--mint),var(--amber));
+  -webkit-background-clip:text; background-clip:text; color:transparent; }
+.hero p{ color:var(--muted); margin:0; max-width:560px; }
+.page-title{ font-size:1.6rem; margin:.2rem 0 1rem; }
+.page-title small{ display:block; font-family:'Manrope'; font-weight:500; font-size:.9rem; color:var(--muted); margin-top:.3rem; letter-spacing:0; }
 
-    st.subheader("Добавяне на нов ученик")
+/* карти */
+.stat{
+  background:var(--panel); border:1px solid var(--line); border-radius:22px; padding:1.2rem 1.3rem;
+  backdrop-filter:blur(8px); position:relative; overflow:hidden; transition:transform .25s, border-color .25s;
+}
+.stat:hover{ transform:translateY(-4px); border-color:var(--c, var(--mint)); }
+.stat::before{ content:""; position:absolute; left:0; top:0; height:100%; width:4px; background:var(--c, var(--mint)); }
+.stat .n{ font-family:'Unbounded'; font-size:2.1rem; font-weight:800; color:var(--c, var(--mint)); }
+.stat .l{ color:var(--muted); font-size:.85rem; }
 
-    with st.form("student_form"):
-        name = st.text_input("Име и фамилия")
-        student_class = st.text_input("Клас (например 8А)")
-        student_number = st.number_input(
-            "Номер в класа",
-            min_value=1,
-            max_value=40,
-            step=1
-        )
+.card{
+  background:var(--panel); border:1px solid var(--line); border-radius:18px;
+  padding:1rem 1.2rem; margin-bottom:.6rem; backdrop-filter:blur(8px); transition:all .2s;
+}
+.card:hover{ border-color:rgba(94,234,212,.5); background:rgba(255,255,255,.07); }
+.card .t{ font-weight:700; font-size:1.02rem; }
+.card .s{ color:var(--muted); font-size:.85rem; margin-top:.15rem; }
+.avatar{
+  width:42px; height:42px; border-radius:14px; display:inline-grid; place-items:center; font-weight:800;
+  font-family:'Unbounded'; color:#0a0f1e; margin-right:.8rem; vertical-align:middle;
+}
+.chip{
+  display:inline-block; padding:.18rem .65rem; border-radius:999px; font-size:.75rem; font-weight:700;
+  border:1px solid var(--line); margin-right:.35rem; background:rgba(255,255,255,.05);
+}
+.chip.mint{ color:var(--mint); border-color:rgba(94,234,212,.4); }
+.chip.amber{ color:var(--amber); border-color:rgba(251,191,36,.4); }
+.chip.violet{ color:var(--violet); border-color:rgba(167,139,250,.4); }
+.chip.rose{ color:var(--rose); border-color:rgba(251,113,133,.4); }
+.daytag{
+  font-family:'Unbounded'; font-size:.8rem; color:var(--amber); margin:1.1rem 0 .5rem;
+  letter-spacing:.06em; text-transform:uppercase;
+}
+.empty{
+  text-align:center; padding:2.5rem 1rem; border:2px dashed var(--line); border-radius:22px; color:var(--muted);
+}
+.bigname{
+  font-family:'Unbounded'; font-size:2.4rem; font-weight:800; text-align:center; padding:1.6rem 1rem;
+  border-radius:26px; border:1px solid var(--line);
+  background:linear-gradient(120deg, rgba(94,234,212,.18), rgba(167,139,250,.2));
+}
+.team{ border-radius:20px; padding:1rem 1.2rem; border:1px solid var(--line); background:var(--panel); margin-bottom:.7rem; }
+.team h4{ font-family:'Unbounded'; font-size:.9rem; margin:0 0 .5rem; color:var(--mint); }
 
-        submitted = st.form_submit_button("Добави ученик")
+/* бутони и полета */
+.stButton > button, .stFormSubmitButton > button{
+  border-radius:14px; border:1px solid var(--line); font-weight:700; transition:all .2s;
+  background:var(--panel); color:var(--text);
+}
+.stButton > button:hover, .stFormSubmitButton > button:hover{ border-color:var(--mint); color:var(--mint); transform:translateY(-1px); }
+.stFormSubmitButton > button, .stButton > button[kind="primary"]{
+  background:linear-gradient(135deg,var(--mint),#38bdf8); color:#05101c; border:none;
+  box-shadow:0 8px 22px rgba(94,234,212,.28);
+}
+.stFormSubmitButton > button:hover, .stButton > button[kind="primary"]:hover{ color:#05101c; filter:brightness(1.08); }
+[data-testid="stForm"]{ border:1px solid var(--line); border-radius:22px; background:var(--panel); padding:1.2rem; }
+.stTextInput input, .stTextArea textarea, .stDateInput input, .stTimeInput input, .stNumberInput input,
+div[data-baseweb="select"] > div{ border-radius:12px !important; }
+[data-testid="stChatMessage"]{ background:var(--panel); border:1px solid var(--line); border-radius:18px; }
+.stTabs [data-baseweb="tab"]{ font-weight:700; }
+#MainMenu, footer{ visibility:hidden; }
+</style>
+"""
+st.markdown(CSS, unsafe_allow_html=True)
 
-        if submitted:
-            if name.strip() and student_class.strip():
-                st.session_state.students.append({
-                    "name": name.strip(),
-                    "class": student_class.strip(),
-                    "number": student_number
-                })
-                st.success(f"Ученикът {name} беше добавен успешно!")
-            else:
-                st.error("Моля, попълнете името и класа.")
+AVATAR_COLORS = ["#5eead4", "#fbbf24", "#a78bfa", "#fb7185", "#38bdf8", "#86efac"]
 
-    st.divider()
-    st.subheader("📋 Списък с ученици")
 
-    if st.session_state.students:
-        for i, student in enumerate(st.session_state.students):
-            with st.container(border=True):
-                col1, col2 = st.columns([4, 1])
+def avatar(name: str) -> str:
+    initials = "".join(p[0] for p in name.split()[:2]).upper() or "?"
+    color = AVATAR_COLORS[sum(map(ord, name)) % len(AVATAR_COLORS)]
+    return f'<span class="avatar" style="background:{color}">{esc(initials)}</span>'
 
-                with col1:
-                    st.write(f"**{student['name']}**")
-                    st.write(
-                        f"Клас: {student['class']} | "
-                        f"Номер: {student['number']}"
-                    )
 
-                with col2:
-                    if st.button("🗑️ Изтрий", key=f"delete_student_{i}"):
-                        st.session_state.students.pop(i)
-                        st.rerun()
-    else:
-        st.info("Все още няма добавени ученици.")
+def page_title(title: str, sub: str = ""):
+    st.markdown(f'<h2 class="page-title">{esc(title)}<small>{esc(sub)}</small></h2>', unsafe_allow_html=True)
 
-# УРОЦИ
-elif page == "Уроци":
-    st.header("📖 Управление на уроци")
 
-    st.subheader("Добавяне на нов урок")
+WEEKDAYS = ["понеделник", "вторник", "сряда", "четвъртък", "петък", "събота", "неделя"]
+MONTHS = ["януари", "февруари", "март", "април", "май", "юни", "юли", "август",
+          "септември", "октомври", "ноември", "декември"]
 
-    with st.form("lesson_form"):
-        subject = st.selectbox(
-            "Предмет",
-            ["Математика", "Български език", "Информатика",
-             "История", "География", "Биология", "Физика", "Друг"]
-        )
 
-        topic = st.text_input("Тема на урока")
-        lesson_class = st.text_input("Клас")
-        lesson_date = st.date_input("Дата на урока", value=date.today())
-        description = st.text_area("Описание на урока")
+def bg_date(iso: str) -> str:
+    d = date.fromisoformat(iso)
+    return f"{WEEKDAYS[d.weekday()]}, {d.day} {MONTHS[d.month - 1]}"
 
-        submitted = st.form_submit_button("Добави урок")
 
-        if submitted:
-            if topic.strip() and lesson_class.strip():
-                st.session_state.lessons.append({
-                    "subject": subject,
-                    "topic": topic.strip(),
-                    "class": lesson_class.strip(),
-                    "date": str(lesson_date),
-                    "description": description
-                })
+def sorted_lessons(only_open=False):
+    items = [l for l in st.session_state.lessons if not (only_open and l["done"])]
+    return sorted(items, key=lambda l: (l["date"], l["time"]))
 
-                st.success("Урокът беше добавен успешно!")
-            else:
-                st.error("Моля, въведете тема и клас.")
 
-    st.divider()
-    st.subheader("📚 Създадени уроци")
-
-    if st.session_state.lessons:
-        for i, lesson in enumerate(st.session_state.lessons):
-            with st.container(border=True):
-                st.markdown(f"### {lesson['topic']}")
-                st.write(f"**Предмет:** {lesson['subject']}")
-                st.write(f"**Клас:** {lesson['class']}")
-                st.write(f"**Дата:** {lesson['date']}")
-                st.write(f"**Описание:** {lesson['description']}")
-
-                if st.button("🗑️ Изтрий урок", key=f"delete_lesson_{i}"):
-                    st.session_state.lessons.pop(i)
-                    st.rerun()
-    else:
-        st.info("Все още няма добавени уроци.")
-
-# АСИСТЕНТ НА УЧИТЕЛЯ
-elif page == "Асистент на учителя":
-    st.header("🤖 Асистент на учителя")
-
-    st.write(
-        "Асистентът помага при подготовката на уроци, "
-        "упражнения и идеи за учебния процес."
+def lesson_card(l, show_actions=False):
+    status = '<span class="chip mint">✓ проведен</span>' if l["done"] else '<span class="chip amber">предстои</span>'
+    st.markdown(
+        f"""<div class="card"><div class="t">{esc(l['title'])}</div>
+        <div class="s">{status}<span class="chip violet">{esc(l['subject'])}</span>
+        <span class="chip">клас {esc(l['class'])}</span>
+        <span class="chip">🕒 {esc(l['time'])} · {esc(l['duration'])} мин</span></div>
+        {f'<div class="s" style="margin-top:.5rem">{esc(l["notes"])}</div>' if l.get("notes") else ''}</div>""",
+        unsafe_allow_html=True,
     )
+    if show_actions:
+        c1, c2, _ = st.columns([1, 1, 5])
+        if c1.button("✓ / ↺", key=f"done_{l['id']}", help="Отбележи като проведен"):
+            l["done"] = not l["done"]
+            persist()
+            st.rerun()
+        if c2.button("🗑", key=f"del_l_{l['id']}", help="Изтрий урока"):
+            st.session_state.lessons = [x for x in st.session_state.lessons if x["id"] != l["id"]]
+            persist()
+            st.rerun()
 
-    subject = st.selectbox(
-        "Изберете предмет:",
-        ["Математика", "Български език", "Информатика",
-         "История", "География", "Биология", "Физика"]
+
+# ---------------------------------------------------------------------------
+# 3. СТРАНИЦИ
+# ---------------------------------------------------------------------------
+def page_dashboard():
+    students, lessons = st.session_state.students, st.session_state.lessons
+    upcoming = [l for l in sorted_lessons(True) if l["date"] >= date.today().isoformat()]
+    st.markdown(
+        f"""<div class="hero"><h1>Добре дошли,<br><em>уважаеми учителю</em></h1>
+        <p>Днес е {esc(bg_date(date.today().isoformat()))}. Всичко за учениците и уроците ти – на едно място.</p></div>""",
+        unsafe_allow_html=True,
     )
-
-    topic = st.text_input("Въведете тема на урока:")
-
-    grade = st.selectbox(
-        "Изберете клас:",
-        ["5 клас", "6 клас", "7 клас", "8 клас",
-         "9 клас", "10 клас", "11 клас", "12 клас"]
-    )
-
-    task_type = st.selectbox(
-        "От каква помощ имате нужда?",
-        [
-            "План на урок",
-            "Идеи за упражнения",
-            "Въпроси за проверка на знанията",
-            "Домашна работа"
-        ]
-    )
-
-    if st.button("✨ Генерирай помощ", use_container_width=True):
-        if topic.strip():
-            st.subheader("📋 Предложение от асистента")
-
-            if task_type == "План на урок":
-                st.markdown(f"""
-                **Предмет:** {subject}
-
-                **Тема:** {topic}
-
-                **Клас:** {grade}
-
-                **Примерен план на урока:**
-
-                1. Въведение и представяне на темата.
-                2. Обяснение на основните понятия.
-                3. Демонстрация с примери.
-                4. Практическа работа на учениците.
-                5. Обобщение на наученото.
-                6. Проверка на знанията.
-                """)
-
-            elif task_type == "Идеи за упражнения":
-                st.markdown(f"""
-                **Тема:** {topic}
-
-                1. Учениците да решат три практически задачи по темата.
-                2. Работа по двойки с обсъждане на резултатите.
-                3. Групова задача с представяне пред класа.
-                4. Кратко самостоятелно упражнение.
-                """)
-
-            elif task_type == "Въпроси за проверка на знанията":
-                st.markdown(f"""
-                **Въпроси по тема: {topic}**
-
-                1. Какво знаете за {topic}?
-                2. Кои са основните понятия по темата?
-                3. Можете ли да дадете пример?
-                4. Как бихте приложили наученото на практика?
-                5. Какво ново научихте?
-                """)
-
-            elif task_type == "Домашна работа":
-                st.markdown(f"""
-                **Домашна работа по {subject}**
-
-                **Тема:** {topic}
-
-                1. Преговорете основните понятия.
-                2. Направете кратко резюме на темата.
-                3. Подгответе три примера по темата.
-                4. Напишете какво ви е било най-интересно.
-                """)
-
-            st.info(
-                "Това са примерни предложения. Учителят може да ги "
-                "променя според нивото и нуждите на учениците."
-            )
+    tiles = [("Ученици", len(students), "#5eead4"), ("Всички уроци", len(lessons), "#a78bfa"),
+             ("Предстоящи", len(upcoming), "#fbbf24"),
+             ("Проведени", sum(l["done"] for l in lessons), "#fb7185")]
+    for col, (label, n, color) in zip(st.columns(4), tiles):
+        col.markdown(f'<div class="stat" style="--c:{color}"><div class="n">{n}</div><div class="l">{label}</div></div>',
+                     unsafe_allow_html=True)
+    st.write("")
+    left, right = st.columns([3, 2], gap="large")
+    with left:
+        st.subheader("Следващи уроци")
+        if upcoming:
+            for l in upcoming[:4]:
+                st.caption(bg_date(l["date"]))
+                lesson_card(l)
         else:
-            st.warning("Моля, въведете тема на урока.")
+            st.markdown('<div class="empty">Няма предстоящи уроци.<br>Добави първия от страница „Уроци“.</div>',
+                        unsafe_allow_html=True)
+    with right:
+        st.subheader("Ученици по клас")
+        if students:
+            counts = {}
+            for s in students:
+                counts[s["class"]] = counts.get(s["class"], 0) + 1
+            st.bar_chart(counts, color="#5eead4")
+        else:
+            st.markdown('<div class="empty">Все още няма ученици.</div>', unsafe_allow_html=True)
 
-# Долен колонтитул
-st.sidebar.divider()
-st.sidebar.caption("📚 Дигитален помощник на учителя")
-st.sidebar.caption("Създаден със Streamlit")
+
+def page_students():
+    page_title("Ученици", "Въвеждай, търси и управлявай учениците си")
+    with st.form("add_student", clear_on_submit=True):
+        c1, c2 = st.columns([2, 1])
+        name = c1.text_input("Име и фамилия")
+        klass = c2.text_input("Клас", placeholder="напр. 8А")
+        c3, c4 = st.columns(2)
+        email = c3.text_input("Имейл (по желание)")
+        note = c4.text_input("Бележка (по желание)")
+        if st.form_submit_button("➕ Добави ученик", use_container_width=True):
+            if name.strip() and klass.strip():
+                st.session_state.students.append(
+                    {"id": new_id(), "name": name.strip(), "class": klass.strip().upper(),
+                     "email": email.strip(), "note": note.strip()})
+                persist()
+                st.toast("Ученикът е добавен ✔")
+                st.rerun()
+            else:
+                st.error("Попълни поне име и клас.")
+
+    students = st.session_state.students
+    st.write("")
+    f1, f2 = st.columns([2, 1])
+    query = f1.text_input("🔎 Търсене по име", placeholder="Започни да пишеш...")
+    classes = sorted({s["class"] for s in students})
+    chosen = f2.selectbox("Клас", ["Всички"] + classes)
+    shown = [s for s in students
+             if query.lower() in s["name"].lower() and chosen in ("Всички", s["class"])]
+    st.caption(f"Показани: {len(shown)} от {len(students)}")
+    if not shown:
+        st.markdown('<div class="empty">Няма ученици за показване.</div>', unsafe_allow_html=True)
+    for s in sorted(shown, key=lambda x: (x["class"], x["name"])):
+        c1, c2 = st.columns([12, 1])
+        extra = f' · {esc(s["email"])}' if s["email"] else ""
+        note = f'<div class="s">📝 {esc(s["note"])}</div>' if s["note"] else ""
+        c1.markdown(
+            f'<div class="card">{avatar(s["name"])}<b>{esc(s["name"])}</b> '
+            f'<span class="chip mint">клас {esc(s["class"])}</span>'
+            f'<span class="s">{extra}</span>{note}</div>', unsafe_allow_html=True)
+        if c2.button("🗑", key=f"del_s_{s['id']}", help="Изтрий ученика"):
+            st.session_state.students = [x for x in students if x["id"] != s["id"]]
+            persist()
+            st.rerun()
+
+
+def page_lessons():
+    page_title("Уроци", "Планирай уроците си и следи кои са проведени")
+    with st.form("add_lesson", clear_on_submit=True):
+        title = st.text_input("Тема на урока")
+        c1, c2, c3 = st.columns(3)
+        subject = c1.selectbox("Предмет", SUBJECTS)
+        classes = sorted({s["class"] for s in st.session_state.students})
+        klass = c2.text_input("Клас", placeholder=", ".join(classes[:3]) or "напр. 8А")
+        duration = c3.number_input("Продължителност (мин)", 10, 180, 45, step=5)
+        c4, c5 = st.columns(2)
+        day = c4.date_input("Дата", date.today())
+        hour = c5.time_input("Начален час", datetime.strptime("09:00", "%H:%M").time())
+        notes = st.text_area("Бележки", height=80)
+        if st.form_submit_button("➕ Добави урок", use_container_width=True):
+            if title.strip() and klass.strip():
+                st.session_state.lessons.append(
+                    {"id": new_id(), "title": title.strip(), "subject": subject, "class": klass.strip().upper(),
+                     "date": day.isoformat(), "time": hour.strftime("%H:%M"), "duration": int(duration),
+                     "notes": notes.strip(), "done": False})
+                persist()
+                st.toast("Урокът е добавен ✔")
+                st.rerun()
+            else:
+                st.error("Попълни тема и клас.")
+
+    st.write("")
+    view = st.segmented_control("Покажи", ["Предстоящи", "Проведени", "Всички"], default="Предстоящи")
+    items = sorted_lessons()
+    if view == "Предстоящи":
+        items = [l for l in items if not l["done"]]
+    elif view == "Проведени":
+        items = [l for l in items if l["done"]]
+    if not items:
+        st.markdown('<div class="empty">Няма уроци в този изглед.</div>', unsafe_allow_html=True)
+    last = None
+    for l in items:
+        if l["date"] != last:
+            st.markdown(f'<div class="daytag">{esc(bg_date(l["date"]))}</div>', unsafe_allow_html=True)
+            last = l["date"]
+        lesson_card(l, show_actions=True)
+
+
+# ---------- Асистент ----------
+def lesson_plan(topic: str, subject: str = "", minutes: int = 45) -> str:
+    a, b, c, d = round(minutes * .1), round(minutes * .35), round(minutes * .3), round(minutes * .15)
+    e = max(minutes - a - b - c - d, 1)
+    return (
+        f"### 📋 План на урок: {topic} {f'({subject})' if subject else ''}\n"
+        f"**Продължителност:** {minutes} мин\n\n"
+        f"1. **Загрявка ({a} мин)** – въпрос-провокация или кратка задача, свързана с „{topic}“.\n"
+        f"2. **Нов материал ({b} мин)** – обясни основната идея с 2–3 нагледни примера.\n"
+        f"3. **Съвместна практика ({c} мин)** – решавайте задача заедно на дъската.\n"
+        f"4. **Самостоятелна работа ({d} мин)** – по двойки или индивидуално.\n"
+        f"5. **Обобщение ({e} мин)** – „билет за изход“: всеки пише едно нещо, което е научил.\n\n"
+        f"💡 *Съвет:* приключи с въпрос, на който учениците отговарят с вдигане на ръка."
+    )
+
+
+def quiz(topic: str, n: int = 5) -> str:
+    types = ["Дефиниция: Какво означава „{t}“?", "Пример: Дай реален пример, свързан с „{t}“.",
+             "Сравнение: В какво се различава „{t}“ от близко понятие?", "Приложение: Къде използваме „{t}“ в живота?",
+             "Грешка: Коя е най-честата грешка при „{t}“ и как се избягва?",
+             "Задача: Измисли собствена задача по „{t}“.", "Обяснение: Обясни „{t}“ на съученик с прости думи."]
+    lines = [f"{i + 1}. {types[i % len(types)].format(t=topic)}" for i in range(n)]
+    return f"### 📝 Мини тест: {topic}\n" + "\n".join(lines)
+
+
+def assistant_reply(text: str) -> str:
+    q = text.lower().strip()
+    students, lessons = st.session_state.students, st.session_state.lessons
+    today = date.today()
+
+    if any(w in q for w in ("помощ", "help", "какво можеш")):
+        return ("Мога да:\n- **„колко ученици“** / **„ученици от клас 8А“**\n- **„уроци днес“**, **„уроци утре“**, "
+                "**„уроци тази седмица“**, **„следващ урок“**\n- **„намери Борис“**\n"
+                "- **„план на урок Фотосинтеза“**\n- **„тест по Дроби“**\n- **„случаен ученик“**\n- **„направи 3 отбора“**")
+
+    m = re.search(r"клас\s+(\d+\s?[а-яa-z]?)", q)
+    if m and "ученик" in q:
+        k = m.group(1).replace(" ", "").upper()
+        found = [s["name"] for s in students if s["class"].replace(" ", "") == k]
+        return f"В клас **{k}** има {len(found)} ученици:\n- " + "\n- ".join(found) if found else f"Не намерих ученици в клас {k}."
+
+    if "колко" in q and "ученик" in q:
+        return f"Имаш общо **{len(students)}** ученици в **{len({s['class'] for s in students})}** класа."
+    if "колко" in q and "урок" in q:
+        return f"Имаш **{len(lessons)}** урока – **{sum(not l['done'] for l in lessons)}** предстоящи."
+
+    if "урок" in q and any(w in q for w in ("днес", "утре", "седмиц", "следващ")):
+        if "днес" in q:
+            sel, label = [l for l in lessons if l["date"] == today.isoformat()], "днес"
+        elif "утре" in q:
+            sel, label = [l for l in lessons if l["date"] == (today + timedelta(days=1)).isoformat()], "утре"
+        elif "седмиц" in q:
+            end = (today + timedelta(days=7)).isoformat()
+            sel, label = [l for l in lessons if today.isoformat() <= l["date"] <= end], "през следващите 7 дни"
+        else:
+            up = [l for l in sorted_lessons(True) if l["date"] >= today.isoformat()]
+            sel, label = up[:1], "следващ"
+        if not sel:
+            return f"Нямаш уроци ({label})."
+        sel = sorted(sel, key=lambda l: (l["date"], l["time"]))
+        return f"Уроци – {label}:\n" + "\n".join(
+            f"- **{l['time']}** · {l['title']} ({l['subject']}, {l['class']}) – {bg_date(l['date'])}" for l in sel)
+
+    if "план" in q or "идеи за урок" in q:
+        topic = re.sub(r".*?(план(\s+на)?(\s+урок)?(\s+за|\s+по)?|идеи за урок)\s*", "", text, flags=re.I).strip() or "новата тема"
+        return lesson_plan(topic)
+    if "тест" in q or "въпроси" in q:
+        topic = re.sub(r".*?(тест|въпроси)(\s+по|\s+за|\s+върху)?\s*", "", text, flags=re.I).strip() or "темата"
+        return quiz(topic)
+
+    if "случаен" in q or "кой да" in q:
+        return f"🎲 Избрах: **{random.choice(students)['name']}**" if students else "Първо добави ученици."
+    m = re.search(r"(\d+)\s*(отбор|групи|група)", q)
+    if m:
+        n = max(1, int(m.group(1)))
+        if not students:
+            return "Първо добави ученици."
+        pool = students[:]
+        random.shuffle(pool)
+        return "\n\n".join(f"**Отбор {i + 1}:** " + ", ".join(s["name"] for s in pool[i::n]) for i in range(n))
+
+    for s in students:
+        parts = [p for p in s["name"].lower().split() if len(p) > 2]
+        if any(p in q for p in parts):
+            return (f"**{s['name']}** – клас {s['class']}"
+                    + (f"\n- Имейл: {s['email']}" if s["email"] else "")
+                    + (f"\n- Бележка: {s['note']}" if s["note"] else ""))
+
+    # По желание: свободен разговор с Claude, ако има API ключ
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        try:
+            key = st.secrets.get("ANTHROPIC_API_KEY")
+        except Exception:  # няма secrets.toml - нормално е
+            key = None
+    if key:
+        try:
+            import anthropic
+            client = anthropic.Anthropic(api_key=key)
+            r = client.messages.create(
+                model="claude-sonnet-5-5", max_tokens=700,
+                system="Ти си помощник на учител. Отговаряй кратко на български.",
+                messages=[{"role": "user", "content": text}])
+            return r.content[0].text
+        except Exception as exc:  # noqa: BLE001
+            return f"Не успях да се свържа с AI модела ({exc})."
+    return "Не съм сигурен, че разбрах 🤔. Напиши **„помощ“**, за да видиш какво мога."
+
+
+def page_assistant():
+    page_title("Асистент на учителя", "Питай на естествен език – отговарям с твоите данни")
+    cols = st.columns(4)
+    quick = ["Уроци днес", "Колко ученици имам?", "План на урок Дроби", "Случаен ученик"]
+    clicked = None
+    for c, qtxt in zip(cols, quick):
+        if c.button(qtxt, use_container_width=True):
+            clicked = qtxt
+    for msg in st.session_state.chat:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+    prompt = st.chat_input("Напиши въпрос или команда...") or clicked
+    if prompt:
+        st.session_state.chat.append({"role": "user", "content": prompt})
+        st.session_state.chat.append({"role": "assistant", "content": assistant_reply(prompt)})
+        st.rerun()
+
+
+# ---------- Нова функционалност: Колело на късмета и отбори ----------
+def page_tools():
+    page_title("Колелото на късмета", "Кой отговаря? Кой в кой отбор? Остави съдбата да реши.")
+    students = st.session_state.students
+    if len(students) < 2:
+        st.markdown('<div class="empty">Добави поне двама ученици, за да ползваш инструментите.</div>',
+                    unsafe_allow_html=True)
+        return
+    classes = sorted({s["class"] for s in students})
+    chosen = st.selectbox("За кой клас?", ["Всички"] + classes)
+    pool = [s for s in students if chosen in ("Всички", s["class"])]
+    tab1, tab2 = st.tabs(["🎡 Случаен ученик", "👥 Отбори"])
+
+    with tab1:
+        if "picked" not in st.session_state:
+            st.session_state.picked = []
+        remaining = [s for s in pool if s["id"] not in st.session_state.picked] or pool
+        c1, c2 = st.columns([3, 1])
+        no_repeat = c1.toggle("Без повторение, докато не отговорят всички", value=True)
+        if c2.button("↺ Нулирай"):
+            st.session_state.picked = []
+            st.rerun()
+        if st.button("🎲 Завърти!", type="primary", use_container_width=True):
+            source = remaining if no_repeat else pool
+            stage = st.empty()
+            for _ in range(14):
+                stage.markdown(f'<div class="bigname" style="opacity:.55">{esc(random.choice(pool)["name"])}</div>',
+                               unsafe_allow_html=True)
+                time.sleep(0.07)
+            winner = random.choice(source)
+            if winner["id"] not in st.session_state.picked:
+                st.session_state.picked.append(winner["id"])
+            stage.markdown(f'<div class="bigname">🎉 {esc(winner["name"])}</div>', unsafe_allow_html=True)
+            st.balloons()
+        st.caption(f"Вече отговорили: {len(st.session_state.picked)} от {len(pool)}")
+
+    with tab2:
+        n = st.slider("Брой отбори", 2, max(2, min(8, len(pool))), 2)
+        if st.button("🔀 Раздели на отбори", type="primary", use_container_width=True):
+            shuffled = pool[:]
+            random.shuffle(shuffled)
+            st.session_state.teams = [shuffled[i::n] for i in range(n)]
+        for i, team in enumerate(st.session_state.get("teams", []), 1):
+            members = "".join(f'<span class="chip">{esc(s["name"])}</span>' for s in team)
+            st.markdown(f'<div class="team"><h4>Отбор {i} · {len(team)} ученици</h4>{members}</div>',
+                        unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------------------
+# НАВИГАЦИЯ
+# ---------------------------------------------------------------------------
+with st.sidebar:
+    st.markdown('<div class="brand"><div class="logo">🎓</div><div><b>Помощник<br>на учителя</b>'
+                '<span>цифровата класна стая</span></div></div>', unsafe_allow_html=True)
+    page = st.radio("Навигация", ["Табло", "Ученици", "Уроци", "Асистент", "Колело на късмета"],
+                    label_visibility="collapsed")
+    st.divider()
+    if not st.session_state.students and not st.session_state.lessons:
+        if st.button("✨ Зареди примерни данни", use_container_width=True):
+            load_demo()
+            st.rerun()
+    st.caption(f"💾 Данните се пазят в `{DATA_DIR.name}/`")
+
+{"Табло": page_dashboard, "Ученици": page_students, "Уроци": page_lessons,
+ "Асистент": page_assistant, "Колело на късмета": page_tools}[page]()
